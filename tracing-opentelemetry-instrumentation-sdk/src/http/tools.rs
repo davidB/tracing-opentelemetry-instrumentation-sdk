@@ -59,17 +59,26 @@ fn extract_client_ip_from_forwarded(headers: &HeaderMap) -> Option<&str> {
     value
         .split(';')
         .flat_map(|directive| directive.split(','))
-        // select the left/first "for" key
-        .find_map(|directive| directive.trim().strip_prefix("for="))
-        // ipv6 are enclosed into `["..."]`
-        // string are enclosed into `"..."`
-        .map(|directive| {
-            directive
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_matches('"')
-                .trim()
+        // select the left/first "for" key, parameter names are case-insensitive (RFC 7239 section 4)
+        .find_map(|directive| {
+            let (key, node) = directive.trim().split_once('=')?;
+            key.eq_ignore_ascii_case("for").then_some(node)
         })
+        .map(forwarded_node_address)
+}
+
+/// Keep the address of a `Forwarded` node (RFC 7239 section 6), without quotes, brackets or port:
+/// `"[2001:db8:cafe::17]:4711"` gives `2001:db8:cafe::17`, `"192.0.2.43:47011"` gives `192.0.2.43`.
+fn forwarded_node_address(node: &str) -> &str {
+    let node = node.trim().trim_matches('"');
+    if let Some(ipv6) = node.strip_prefix('[') {
+        let ipv6 = ipv6.split(']').next().unwrap_or(ipv6);
+        return ipv6.trim_matches('"').trim();
+    }
+    match node.split_once(':') {
+        Some((address, port)) if !port.contains(':') => address,
+        _ => node,
+    }
 }
 
 #[inline]
@@ -213,6 +222,9 @@ mod tests {
         "for=203.0.113.195, for=[\"2001:db8:85a3:8d3:1319:8a2e:370:7348\"]",
         "203.0.113.195"
     )]
+    #[case("for=\"[2001:db8:cafe::17]\"", "2001:db8:cafe::17")]
+    #[case("For=\"[2001:db8:cafe::17]:4711\"", "2001:db8:cafe::17")]
+    #[case("for=\"192.0.2.43:47011\"", "192.0.2.43")]
     #[case("for=\"_mdn\"", "_mdn")]
     #[case("for=\"secret\"", "secret")]
     #[case("for=203.0.113.195;proto=http;by=203.0.113.43", "203.0.113.195")]
